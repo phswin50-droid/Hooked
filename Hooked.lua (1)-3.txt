@@ -1,0 +1,271 @@
+local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
+
+local Window = Fluent:CreateWindow({
+    Title = "Hooked",
+    SubTitle = "",
+    TabWidth = 160,
+    Size = UDim2.fromOffset(500, 350),
+    Acrylic = true,
+    Theme = "Dark"
+})
+
+local Tab = Window:AddTab({ Title = "Aimbot", Icon = "crosshair" })
+
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local RunService = game:GetService("RunService")
+
+local TargetDirection = require(game:GetService("ReplicatedStorage").Client.Core.TargetDirection)
+
+getgenv().AIMBOT = false
+getgenv().FOV_RADIUS = 120
+getgenv().MAX_DISTANCE = 500
+getgenv().SMOOTHNESS = 0.2
+getgenv().HOOK_SPEED = 140
+getgenv().SHOW_FOV = true
+
+Tab:AddToggle("aimbot_toggle", {
+    Title = "Enable Aimbot",
+    Default = false,
+    Callback = function(v)
+        getgenv().AIMBOT = v
+    end
+})
+
+Tab:AddToggle("fov_toggle", {
+    Title = "Show FOV Circle",
+    Default = true,
+    Callback = function(v)
+        getgenv().SHOW_FOV = v
+        if FOV then
+            FOV.Visible = v
+        end
+    end
+})
+
+Tab:AddInput("fov_input", {
+    Title = "FOV Radius",
+    Default = "120",
+    Numeric = true,
+    Finished = true,
+    Callback = function(v)
+        local num = tonumber(v)
+        if num then
+            num = math.clamp(num, 50, 300)
+            getgenv().FOV_RADIUS = num
+            if FOV then
+                FOV.Radius = num
+            end
+        end
+    end
+})
+
+Tab:AddInput("smooth_input", {
+    Title = "Smoothness",
+    Default = "0.2",
+    Numeric = true,
+    Finished = true,
+    Callback = function(v)
+        local num = tonumber(v)
+        if num then
+            getgenv().SMOOTHNESS = math.clamp(num, 0, 1)
+        end
+    end
+})
+
+Tab:AddInput("dist_input", {
+    Title = "Max Distance",
+    Default = "500",
+    Numeric = true,
+    Finished = true,
+    Callback = function(v)
+        local num = tonumber(v)
+        if num then
+            getgenv().MAX_DISTANCE = math.clamp(num, 50, 100)
+        end
+    end
+})
+
+local function getCenter()
+    local size = Camera.ViewportSize
+    return Vector2.new(size.X/2, size.Y/2)
+end
+
+local FOV = Drawing.new("Circle")
+FOV.Color = Color3.fromRGB(255,0,0)
+FOV.Thickness = 2
+FOV.NumSides = 100
+FOV.Filled = false
+FOV.Visible = getgenv().SHOW_FOV
+FOV.Radius = getgenv().FOV_RADIUS
+
+local Highlight = Instance.new("Highlight")
+Highlight.FillColor = Color3.fromRGB(255,255,0)
+Highlight.FillTransparency = 0.5
+Highlight.Enabled = false
+Highlight.Parent = game.CoreGui
+
+local function isEnemy(player)
+    if not player.Team or not LocalPlayer.Team then
+        return true
+    end
+    return player.Team ~= LocalPlayer.Team
+end
+
+local function getMyHead()
+    local char = LocalPlayer.Character
+    if char and char:FindFirstChild("Head") then
+        return char.Head
+    end
+end
+
+local function getClosestTarget()
+    local myHead = getMyHead()
+    if not myHead then return end
+
+    local closest = nil
+    local shortest = getgenv().FOV_RADIUS
+    local center = getCenter()
+
+    for _, v in pairs(Players:GetPlayers()) do
+        if v ~= LocalPlayer and isEnemy(v) and v.Character and v.Character:FindFirstChild("Head") then
+            
+            local head = v.Character.Head
+            local pos, onScreen = Camera:WorldToViewportPoint(head.Position)
+
+            if onScreen then
+                local dist2D = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+                local dist3D = (head.Position - myHead.Position).Magnitude
+
+                if getgenv().SHOW_FOV then
+                    if dist2D <= getgenv().FOV_RADIUS and dist2D < shortest and dist3D < getgenv().MAX_DISTANCE then
+                        shortest = dist2D
+                        closest = v
+                    end
+                else
+                    if dist3D < getgenv().MAX_DISTANCE then
+                        closest = v
+                    end
+                end
+            end
+        end
+    end
+
+    return closest
+end
+
+local function predict(target)
+    local myHead = getMyHead()
+    if not myHead then return end
+
+    local head = target.Character:FindFirstChild("Head")
+    local hrp = target.Character:FindFirstChild("HumanoidRootPart")
+
+    if not head then return end
+    if not hrp then return head.Position end
+
+    local distance = (head.Position - myHead.Position).Magnitude
+    local velocity = hrp.AssemblyLinearVelocity
+
+    local travelTime = distance / getgenv().HOOK_SPEED
+
+    return head.Position + (velocity * travelTime)
+end
+
+local currentTarget = nil
+local currentDir = nil
+
+RunService.RenderStepped:Connect(function()
+    FOV.Position = getCenter()
+    FOV.Visible = getgenv().SHOW_FOV
+
+    if not getgenv().AIMBOT then
+        currentTarget = nil
+        currentDir = nil
+        Highlight.Enabled = false
+        FOV.Color = Color3.fromRGB(255,0,0)
+        return
+    end
+
+    local target = getClosestTarget()
+
+    if target and target.Character then
+        currentTarget = target
+        Highlight.Adornee = target.Character
+        Highlight.Enabled = true
+        FOV.Color = Color3.fromRGB(0,255,0)
+    else
+        currentTarget = nil
+        currentDir = nil
+        Highlight.Enabled = false
+        FOV.Color = Color3.fromRGB(255,0,0)
+    end
+end)
+
+local old
+old = hookfunction(TargetDirection.GetHookDirection, function(...)
+    if not getgenv().AIMBOT then
+        return old(...)
+    end
+
+    local myHead = getMyHead()
+    if not myHead then return old(...) end
+
+    if currentTarget and currentTarget.Character then
+        local targetPos = predict(currentTarget)
+        if not targetPos then return old(...) end
+
+        local newDir = (targetPos - myHead.Position).Unit
+
+        if currentDir then
+            newDir = currentDir:Lerp(newDir, getgenv().SMOOTHNESS)
+        end
+
+        currentDir = newDir
+        return newDir
+    end
+
+    return old(...)
+end)
+
+local function CreateToggle()
+    local pgui = LocalPlayer:WaitForChild("PlayerGui")
+
+    if pgui:FindFirstChild("NONAME") then
+        pgui.NONAME:Destroy()
+    end
+
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "NONAME"
+    sg.Parent = pgui
+    sg.ResetOnSpawn = false
+
+    local btn = Instance.new("TextButton")
+    btn.Parent = sg
+    btn.Size = UDim2.new(0, 45, 0, 45)
+    btn.Position = UDim2.new(0.02, 0, 0.15, 0)
+    btn.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+    btn.Text = "NN"
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 20
+    btn.Active = true
+    btn.Draggable = true
+
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+
+    local stroke = Instance.new("UIStroke", btn)
+    stroke.Color = Color3.new(1,1,1)
+    stroke.Thickness = 2
+
+    btn.MouseButton1Click:Connect(function()
+        pcall(function()
+            if Window then
+                Window:Minimize()
+            end
+        end)
+    end)
+end
+
+task.spawn(CreateToggle)
